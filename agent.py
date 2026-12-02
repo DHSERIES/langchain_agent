@@ -24,10 +24,12 @@ Use a tool whenever it gives a more reliable answer than guessing (math, dates, 
 Be concise."""
 
 
-def build_agent():
-    if not os.getenv("OPENAI_API_KEY"):
-        sys.exit("OPENAI_API_KEY is not set. Copy .env.example to .env and add your key.")
-    model = ChatOpenAI(model=MODEL, timeout=60, max_retries=3)
+def build_agent(model=None):
+    """Build the agent. Pass `model` to swap in another chat model (e.g. a fake one in eval.py)."""
+    if model is None:
+        if not os.getenv("OPENAI_API_KEY"):
+            sys.exit("OPENAI_API_KEY is not set. Copy .env.example to .env and add your key.")
+        model = ChatOpenAI(model=MODEL, timeout=60, max_retries=3)
     return create_agent(
         model=model,
         tools=TOOLS,

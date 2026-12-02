@@ -1,0 +1,124 @@
+# Agent evaluation
+
+## Short version
+
+`eval.py` checks five things about the agent. Each one prints `Success` or `Fail`:
+
+| # | Category | Question it answers |
+|---|----------|---------------------|
+| 1 | Runnable | Does the agent start and give an answer? |
+| 2 | Tool use | Does it call the right tool and use the result? |
+| 3 | Tool error handling | When a tool fails, does it keep going instead of crashing? |
+| 4 | Memory | Does it remember earlier messages in a conversation, and only in that conversation? |
+| 5 | File workflow | Can it save a file and read it back later? |
+
+```bash
+python eval.py            # all 13 tasks (live ones need OPENAI_API_KEY)
+python eval.py --offline  # only the 7 free tasks
+```
+
+All tasks pass → exit code 0. Any task fails → exit code 1.
+
+---
+
+## Medium version: offline vs live
+
+Each category has two kinds of task:
+
+- **Offline tasks** (`offline_*`) replace OpenAI with a **fake model that gives fixed replies**.
+  They test *our code*: the tool-call loop, the tools, memory storage. They cost nothing, run in
+  about a second, and give the same result every time. If one fails, the bug is in our code.
+- **Live tasks** (`live_*`) use the **real OpenAI model**. They test *the agent as users see it*:
+  does the model actually choose the right tool and give a correct answer? They cost a few cents,
+  take ~20–40 s, and can sometimes fail by chance because the model's wording varies.
+  If a live task fails but its offline partner passes, the problem is the model or the prompt,
+  not the code.
+
+Without `OPENAI_API_KEY`, live tasks are skipped and only offline results are shown.
+
+### Reading the output
+
+```
+[3. Tool error handling]
+  offline_tool_errors_returned: Success     <- one line per task
+  ...
+Summary
+  3. Tool error handling: Success (4/4)     <- category passes only if all its tasks pass
+
+13/13 passed
+```
+
+If a task raises an exception, its line shows `Fail (ErrorType: message)` so you can see why.
+
+---
+
+## Detailed version: every task
+
+### 1. Runnable
+*Can the agent run end to end?*
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_runnable` | Builds the agent with a fake model that replies "hello", and asks "hi". | The answer is exactly `hello`. |
+| `live_runnable` | Asks the real model to reply with the word "pong". | The answer contains `pong`. |
+
+Fail here usually means an install problem, a wrong or missing API key, or a broken `agent.py`.
+
+### 2. Tool use
+*Does the agent call tools and use what they return?*
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_tool_call_loop` | The fake model calls `calculator("6*7")`, then answers "42". | There is exactly one tool result and it is `42`: the call → tool → answer loop works. |
+| `live_uses_calculator` | Asks "What is 123456 * 789?". | The model called `calculator` **and** the answer contains `97406784` (commas/spaces ignored). |
+| `live_uses_datetime` | Asks "What is today's date?". | The model called `current_datetime` instead of guessing. |
+
+The live tasks check the model *chooses* a tool; a model that does mental math or guesses the date fails even if its answer looks right.
+
+### 3. Tool error handling
+*When something goes wrong in a tool, does the agent survive?*
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_tool_errors_returned` | Calls tools directly with bad input: `1/0`, `__import__('os')` in the calculator, reading a missing file, reading `../agent.py`, writing `../escape.txt`. | Each returns a text starting with `Error` instead of raising. This also confirms the calculator can't run code and the file tools can't leave `workspace/`. |
+| `offline_tool_error_recovery` | The fake model asks to read `missing.txt`, then answers. | The tool result is an `Error` message and the agent still gives a final answer. |
+| `offline_bad_tool_args` | The fake model calls `calculator` with a wrong argument name (`wrong_arg` instead of `expression`). | No exception; the tool result has status `error` and the agent continues to its answer. |
+| `live_tool_error_handling` | Asks the real model to read `nope_404.txt`, which doesn't exist. | The tool returned an `Error` and the model still replied (e.g. "that file doesn't exist"). |
+
+Why it matters: models often send bad arguments or ask for things that don't exist. A tool error should become information for the model, not a crash for the user.
+
+### 4. Memory
+*Does the agent remember the conversation, and keep conversations separate?*
+
+Memory is per `thread_id` (one conversation = one thread), stored by `InMemorySaver`.
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_memory` | Two messages in one thread, then one message in a new thread. | The first thread holds all 4 messages (2 questions + 2 answers, including "my name is Alex"); the new thread holds only its own 2. |
+| `live_memory` | Says "my favourite colour is teal", then asks for it in the same thread, then asks in a new thread. | The same thread answers `teal`; the new thread does **not** say `teal`. |
+
+Note: memory lives in RAM only, so it is lost when the program exits. This eval doesn't test persistence across restarts.
+
+### 5. File workflow
+*Can the agent save something and get it back?*
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_file_roundtrip` | The fake model writes `banana` to `eval_note.txt`, then reads it. | Two tool results; the read returns `banana`. |
+| `live_file_roundtrip` | Conversation A asks to write `kiwi-42` to `live_eval.txt`; a **separate** conversation B asks what the file contains. | B's answer contains `kiwi-42`. Because B has no memory of A, it can only know this by reading the file. |
+
+The eval deletes `eval_note.txt` and `live_eval.txt` when it finishes (and the `workspace/` folder if it was empty before).
+
+---
+
+## Adding a task
+
+1. Write a function in `eval.py` that returns `True` (pass) or `False` (fail). Start its name with
+   `offline_` if it uses `scripted(...)` (fake model) or `live_` if it uses the real model.
+2. Add it to the right list in `CATEGORIES`, or add a new category.
+
+Helpers in `eval.py`:
+- `scripted(reply1, reply2, ...)`: fake model that returns these messages in order.
+- `tool_call(name, args)`: a fake model message that calls a tool.
+- `run(agent, question, thread_id)`: asks without printing; returns `(answer, all messages in the thread)`.
+- `tool_results(messages)`: just the tool results from that list.
