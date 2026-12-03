@@ -14,14 +14,12 @@ from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
+from prompts import build_system_prompt
 from tools import TOOLS
 
-load_dotenv()
+load_dotenv(override=True)  # .env wins over an old key left in the terminal
 
-MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-SYSTEM_PROMPT = """You are a helpful assistant with access to tools.
-Use a tool whenever it gives a more reliable answer than guessing (math, dates, files).
-Be concise."""
+MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 
 
 def build_agent(model=None):
@@ -33,7 +31,7 @@ def build_agent(model=None):
     return create_agent(
         model=model,
         tools=TOOLS,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=build_system_prompt(TOOLS),
         checkpointer=InMemorySaver(),  # remembers the conversation per thread_id
     )
 

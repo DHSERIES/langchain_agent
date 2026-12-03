@@ -22,7 +22,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 import agent as agent_mod
 from tools import WORKSPACE, calculator, read_file, write_file
 
-load_dotenv()
+load_dotenv(override=True)  # .env wins over an old key left in the terminal
 
 
 # ---------- helpers ----------
