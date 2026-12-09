@@ -83,9 +83,16 @@ The live tasks check the model *chooses* a tool; a model that does mental math o
 | `offline_tool_errors_returned` | Calls tools directly with bad input: `1/0`, `__import__('os')` in the calculator, reading a missing file, reading `../agent.py`, writing `../escape.txt`. | Each returns a text starting with `Error` instead of raising. This also confirms the calculator can't run code and the file tools can't leave `workspace/`. |
 | `offline_tool_error_recovery` | The fake model asks to read `missing.txt`, then answers. | The tool result is an `Error` message and the agent still gives a final answer. |
 | `offline_bad_tool_args` | The fake model calls `calculator` with a wrong argument name (`wrong_arg` instead of `expression`). | No exception; the tool result has status `error` and the agent continues to its answer. |
+| `offline_error_location_tool` | Reads `../agent.py` directly (an error the tool expects). | The message contains `layer=tool`, `tool=read_file` and `raised at tool_bag/_workspace.py:<line>`. |
+| `offline_error_location_middleware` | The fake model calls a test tool that raises `RuntimeError("boom")` (an error the tool does **not** handle). | `tool_middleware/middleware.py` catches it: the agent still answers, the tool result has status `error` and says `layer=middleware` and `raised at eval.py:<line>`. |
 | `live_tool_error_handling` | Asks the real model to read `nope_404.txt`, which doesn't exist. | The tool returned an `Error` and the model still replied (e.g. "that file doesn't exist"). |
 
 Why it matters: models often send bad arguments or ask for things that don't exist. A tool error should become information for the model, not a crash for the user.
+
+Every tool error message ends with `[layer=... | tool=... | raised at file:line in function]`
+(format in `tool_middleware/error_report.py`). `layer=tool` means the tool handled an expected error itself;
+`layer=middleware` means the tool did not expect it, which is likely a bug at the "raised at" line.
+Full tracebacks go to `logs/errors.log`.
 
 ### 4. Memory
 *Does the agent remember the conversation, and keep conversations separate?*

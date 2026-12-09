@@ -18,9 +18,10 @@ from contextlib import redirect_stdout
 from dotenv import load_dotenv
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain.tools import tool
 
 import agent as agent_mod
-from tools import WORKSPACE, calculator, read_file, write_file
+from tool_bag.tools import WORKSPACE, calculator, read_file, write_file
 
 load_dotenv(override=True)  # .env wins over an old key left in the terminal
 
@@ -91,6 +92,34 @@ def offline_tool_error_recovery():
     answer, msgs = run(a, "read missing.txt", new_thread())
     results = tool_results(msgs)
     return bool(answer) and results and results[0].content.startswith("Error")
+
+
+def offline_error_location_tool():
+    """An expected error, handled inside the tool, says which layer caught it and the file:line it came from."""
+    msg = read_file.invoke({"name": "../agent.py"})
+    return "layer=tool" in msg and "tool=read_file" in msg and "raised at tool_bag/_workspace.py:" in msg
+
+
+@tool
+def crashing_tool() -> str:
+    """Test tool that always raises (a bug the tool does not handle itself)."""
+    raise RuntimeError("boom")
+
+
+def offline_error_location_middleware():
+    """An unexpected exception in a tool is caught by middleware: the agent keeps going and the
+    error says layer=middleware and the file:line where it was raised."""
+    a = agent_mod.build_agent(
+        scripted(tool_call("crashing_tool", {}), AIMessage(content="recovered")),
+        tools=[crashing_tool],
+    )
+    answer, msgs = run(a, "crash", new_thread())
+    r = tool_results(msgs)
+    return (
+        answer == "recovered" and len(r) == 1 and r[0].status == "error"
+        and "RuntimeError: boom" in r[0].content and "layer=middleware" in r[0].content
+        and "raised at eval.py:" in r[0].content
+    )
 
 
 def offline_bad_tool_args():
@@ -173,7 +202,8 @@ CATEGORIES = {
     "1. Runnable": [offline_runnable, live_runnable],
     "2. Tool use": [offline_tool_call_loop, live_uses_calculator, live_uses_datetime],
     "3. Tool error handling": [
-        offline_tool_errors_returned, offline_tool_error_recovery, offline_bad_tool_args, live_tool_error_handling,
+        offline_tool_errors_returned, offline_tool_error_recovery, offline_bad_tool_args,
+        offline_error_location_tool, offline_error_location_middleware, live_tool_error_handling,
     ],
     "4. Memory": [offline_memory, live_memory],
     "5. File workflow": [offline_file_roundtrip, live_file_roundtrip],

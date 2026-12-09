@@ -14,24 +14,28 @@ from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
+from tool_middleware.middleware import MIDDLEWARE
 from prompts import build_system_prompt
-from tools import TOOLS
+from tool_bag.tools import TOOLS
 
 load_dotenv(override=True)  # .env wins over an old key left in the terminal
 
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 
 
-def build_agent(model=None):
-    """Build the agent. Pass `model` to swap in another chat model (e.g. a fake one in eval.py)."""
+def build_agent(model=None, tools=None):
+    """Build the agent. Pass `model` to swap in another chat model (e.g. a fake one in eval.py),
+    and `tools` to use another tool list (default: TOOLS from tool_bag)."""
+    tools = TOOLS if tools is None else tools
     if model is None:
         if not os.getenv("OPENAI_API_KEY"):
             sys.exit("OPENAI_API_KEY is not set. Copy .env.example to .env and add your key.")
         model = ChatOpenAI(model=MODEL, timeout=60, max_retries=3)
     return create_agent(
         model=model,
-        tools=TOOLS,
-        system_prompt=build_system_prompt(TOOLS),
+        tools=tools,
+        system_prompt=build_system_prompt(tools),
+        middleware=MIDDLEWARE,  # turns unexpected tool exceptions into located error messages
         checkpointer=InMemorySaver(),  # remembers the conversation per thread_id
     )
 
@@ -51,7 +55,9 @@ def ask(agent, question: str, thread_id: str) -> str:
                     for tc in msg.tool_calls:
                         print(f"  -> {tc['name']}({tc['args']})")
                 elif node == "tools":
-                    print(f"  <- {msg.name}: {str(msg.content)[:200]}")
+                    text = str(msg.content)
+                    # errors are printed in full so the "[layer=... | raised at ...]" part is visible
+                    print(f"  <- {msg.name}: {text if text.startswith('Error') else text[:200]}")
                 elif node == "model":
                     final = msg.text
     return final

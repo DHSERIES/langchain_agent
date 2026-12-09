@@ -9,7 +9,7 @@
 Edit the strings below; run `python prompts.py` to see the final prompt.
 """
 
-from tools import TOOLS
+from tool_bag.tools import TOOLS
 
 SYSTEM = "You are a helpful assistant. Be concise."
 
