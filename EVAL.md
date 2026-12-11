@@ -2,19 +2,20 @@
 
 ## Short version
 
-`eval.py` checks five things about the agent. Each one prints `Success` or `Fail`:
+`eval.py` checks six things about the agent. Each one prints `Success` or `Fail`:
 
 | # | Category | Question it answers |
 |---|----------|---------------------|
 | 1 | Runnable | Does the agent start and give an answer? |
 | 2 | Tool use | Does it call the right tool and use the result? |
 | 3 | Tool error handling | When a tool fails, does it keep going instead of crashing? |
-| 4 | Memory | Does it remember earlier messages in a conversation, and only in that conversation? |
+| 4 | Memory | Does it remember earlier messages in a conversation (and only there), keep the context small, and keep notes across sessions? |
 | 5 | File workflow | Can it save a file and read it back later? |
+| 6 | Routing & delegation | Does the router rate questions correctly, and does a HARD question get split across helper agents? |
 
 ```bash
-python eval.py            # all 13 tasks (live ones need OPENAI_API_KEY)
-python eval.py --offline  # only the 7 free tasks
+python eval.py            # all 31 tasks (live ones need OPENAI_API_KEY)
+python eval.py --offline  # only the 20 free tasks
 ```
 
 All tasks pass → exit code 0. Any task fails → exit code 1.
@@ -45,7 +46,7 @@ Without `OPENAI_API_KEY`, live tasks are skipped and only offline results are sh
 Summary
   3. Tool error handling: Success (4/4)     <- category passes only if all its tasks pass
 
-13/13 passed
+28/28 passed
 ```
 
 If a task raises an exception, its line shows `Fail (ErrorType: message)` so you can see why.
@@ -97,14 +98,20 @@ Full tracebacks go to `logs/errors.log`.
 ### 4. Memory
 *Does the agent remember the conversation, and keep conversations separate?*
 
-Memory is per `thread_id` (one conversation = one thread), stored by `InMemorySaver`.
+Short-term memory is per `thread_id` (one conversation = one thread), stored by `InMemorySaver`
+(RAM only). `memory/short_term` clears old tool results from what the model sees, and summarizes
+only as a last resort. Long-term memory is the notes the agent saves with the `memory` tool
+(`memory/long_term`); the eval keeps them in a temporary folder, never your `memories/`.
 
 | Task | What it does | Passes when |
 |------|--------------|-------------|
 | `offline_memory` | Two messages in one thread, then one message in a new thread. | The first thread holds all 4 messages (2 questions + 2 answers, including "my name is Alex"); the new thread holds only its own 2. |
-| `live_memory` | Says "my favourite colour is teal", then asks for it in the same thread, then asks in a new thread. | The same thread answers `teal`; the new thread does **not** say `teal`. |
+| `offline_tool_result_clearing` | The fake model reads a ~5K-token file 8 times (~40K tokens, over the 30K trigger), then calls `memory view`. | On the last call the model sees the 5 oldest results as the placeholder and the 3 newest reads + the `memory` result in full; the stored history still has every result; no summary was made. |
+| `offline_memory_tool` | Calls the `memory` tool directly: create, list, edit, view, a path outside `memories/`, a bad edit, a missing note, delete. | Each step gives the right text; the 3 bad calls return `layer=tool` errors; a newly built prompt lists the note. |
+| `live_memory` | Says "my favourite colour is teal", then asks for it in the same thread, then asks in a new thread. The agent has no `memory` tool here. | The same thread answers `teal`; the new thread does **not** say `teal`. |
+| `live_memory_across_sessions` | Session A (its own `Router`) is told "remember: my favourite tea is oolong"; a **new** session B asks for it. | B answers `oolong`. B has no chat history from A, so it can only know this from a saved note. |
 
-Note: memory lives in RAM only, so it is lost when the program exits. This eval doesn't test persistence across restarts.
+Note: chats live in RAM only and are lost when the program exits, on purpose. Only notes survive.
 
 ### 5. File workflow
 *Can the agent save something and get it back?*
@@ -115,6 +122,31 @@ Note: memory lives in RAM only, so it is lost when the program exits. This eval 
 | `live_file_roundtrip` | Conversation A asks to write `kiwi-42` to `live_eval.txt`; a **separate** conversation B asks what the file contains. | B's answer contains `kiwi-42`. Because B has no memory of A, it can only know this by reading the file. |
 
 The eval deletes `eval_note.txt` and `live_eval.txt` when it finishes (and the `workspace/` folder if it was empty before).
+
+### 6. Routing & delegation
+*Does the gate in `router.py` rate each question correctly, and does a HARD question get split across helper agents?*
+
+| Task | What it does | Passes when |
+|------|--------------|-------------|
+| `offline_router_parses` | Feeds replies like `HARD: ...`, `**MEDIUM**: ...` and free text to `parse_route`. | Levels are read correctly; anything unreadable becomes `MEDIUM`. |
+| `offline_router_fallback` | The router's model raises an error. | The question is still rated, as `MEDIUM`, with "router call failed" as the reason. |
+| `offline_router_tools_by_level` | Looks at the tools and prompt for each level. | Only HARD gets `run_subagent` and the "Sub-agent rules" section. |
+| `offline_router_easy_plain_agent` | A fake router says `EASY`; a fake agent answers `Paris`. | The plain agent answers without any tool call. |
+| `offline_router_hard_delegates` | A fake router says `HARD`; the fake main agent calls `run_subagent`; a fake helper answers `part A done`. | The helper's result comes back as the tool result and the main agent answers `combined`. |
+| `offline_router_shared_memory` | Turn 1 is rated EASY, turn 2 HARD, in the same thread. | The HARD agent sees all 4 messages, including turn 1's "my name is Alex". |
+| `offline_subagent_uses_tools` | Calls `run_subagent` directly; the fake helper calls `calculator("6*7")`. | The result is `42`: helpers run their own tool loop. |
+| `offline_subagent_no_recursion` | Looks at the helpers' tool list. | `run_subagent` isn't in it, so helpers can't spawn more helpers. |
+| `offline_subagent_error` | Makes the helper's model raise. | `run_subagent` returns an `Error` with `layer=tool` and `tool=run_subagent` instead of raising. |
+| `live_router_easy` | Rates "What is the capital of France?". | `EASY`. |
+| `live_router_medium` | Rates "How many apples were sold in total? The numbers are in deleg_medium.txt." | `EASY` or `MEDIUM`, not `HARD`. |
+| `live_router_hard` | Rates a sales report over 4 files (total, average and best day for each, then a ranking). | `HARD`. |
+| `live_hard_uses_subagents` | Asks that same report end to end through the router, with 4 real files of 7 days each. | Rated `HARD`, `run_subagent` called at least twice, and the answer has the apples total `1043`. |
+
+The offline tasks use fake models for the router (`Router(router_model=...)`), the agents
+(`Router(agent_model=...)`) and the helpers (`set_subagent_model(...)` from `tool_bag.tools`).
+If a `live_router_*` task fails, tune `ROUTER_PROMPT` in `router.py` (check with `python router.py "..."`).
+If only `live_hard_uses_subagents` fails, the main agent did the work itself: tune `SUBAGENT_RULES` in `prompts.py`.
+The eval deletes the `deleg_*.txt` files when it finishes.
 
 ---
 

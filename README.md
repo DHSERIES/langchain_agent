@@ -1,6 +1,9 @@
 # LangChain agent (OpenAI)
 
-A tool-calling agent built with LangChain's `create_agent` and `ChatOpenAI`. It remembers the conversation within a session.
+A tool-calling agent built with LangChain's `create_agent` and `ChatOpenAI`. It remembers the conversation within a session
+and keeps notes across sessions (see [Memory](#memory)).
+A router rates every question first and sends hard ones to a main agent that runs helper sub-agents.
+See [agent_workflow.md](agent_workflow.md) for the whole flow.
 
 ## Setup
 ```bash
@@ -16,19 +19,45 @@ python agent.py "what is 2**20?"   # one-shot
 ```
 
 ## Tools
-Defined in the `tool_bag/` package: `calculator`, `current_datetime`, `list_files`, `read_file`, `write_file`.
+Defined in the `tool_bag/` package: `calculator`, `current_datetime`, `list_files`, `read_file`, `write_file`, `memory`.
 Each tool lives in its own private module (`tool_bag/_calculator.py`, ...) with its helpers; always
 import through the single route `tool_bag/tools.py`: `from tool_bag.tools import TOOLS, calculator`.
 The file tools only touch the `workspace/` folder. To add a tool, create `tool_bag/_my_tool.py` with an
 `@tool` function and a docstring (the model reads it), then import it in `tool_bag/tools.py` and
 add it to `TOOLS` and `__all__`.
 
+## Memory
+The `memory/` package, following "clear tool output first, summarize last, keep facts in notes":
+- **Short-term** (`memory/short_term`): the chat per `thread_id`, in RAM only. It is gone when you quit or type `/new`.
+  Past 30K tokens, the model sees all but the last 4 tool results replaced by
+  `[result cleared ...]`; the call (e.g. the file name) stays, so it can read again. If the history is still
+  over 120K tokens after that, older messages are summarized (model: `SUMMARY_MODEL`, else `ROUTER_MODEL`,
+  else `OPENAI_MODEL`). The numbers are at the top of `memory/short_term/__init__.py`.
+- **Long-term** (`memory/long_term` + the `memory` tool): Markdown notes in `memories/` (git-ignored),
+  kept across sessions. The agent saves lasting facts (who you are, preferences, things you ask it to
+  remember); the list of notes goes into the system prompt when a session starts. You can read and edit
+  the files yourself. Sub-agents don't get the `memory` tool.
+
+## Router and sub-agents
+Every question goes through the gate in `router.py` before any agent runs:
+1. **Rate**: one small model call with the router's own prompt (`ROUTER_PROMPT`) rates it
+   `EASY`, `MEDIUM` or `HARD`. You'll see `[router: HARD - reason]` in the chat.
+2. **Pick the agent**: EASY and MEDIUM go to the plain agent (`TOOLS`). HARD goes to a main agent
+   with `TOOLS + run_subagent` and the extra "Sub-agent rules" (`SUBAGENT_RULES` in `prompts.py`).
+   It splits the task and runs one helper agent per part, in parallel.
+3. All agents share one chat history (and the same notes), so a conversation continues whichever agent answers.
+
+Helpers (`tool_bag/_subagent.py`) see only their task text and have the basic tools but not
+`run_subagent`, so they can't spawn more helpers. If the router call fails, the question goes to the
+plain agent as `MEDIUM`. Set `ROUTER_MODEL` in `.env` to rate with a cheaper model than `OPENAI_MODEL`.
+Check a rating without running an agent: `python router.py "your question"`.
+
 ## Evaluation
 ```bash
 python eval.py            # all tasks (live ones need OPENAI_API_KEY)
 python eval.py --offline  # only the free, deterministic tasks
 ```
-Checks 5 categories (runnable, tool use, tool error handling, memory, file workflow) and prints
+Checks 6 categories (runnable, tool use, tool error handling, memory, file workflow, routing & delegation) and prints
 `task: Success` / `task: Fail` for each task plus a per-category summary.
 See [EVAL.md](EVAL.md) for what each category and task tests.
 
