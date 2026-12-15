@@ -19,12 +19,31 @@ python agent.py "what is 2**20?"   # one-shot
 ```
 
 ## Tools
-Defined in the `tool_bag/` package: `calculator`, `current_datetime`, `list_files`, `read_file`, `write_file`, `memory`.
+Defined in the `tool_bag/` package:
+
+| Group | Tools |
+|---|---|
+| Basic | `calculator`, `update_plan` (the agent's step list, shown in the terminal) |
+| Files (`workspace/`) | `list_files`, `read_file`, `write_file`, `edit_file` (replace exact text), `delete_file` (asks you y/N first) |
+| Memory (`memories/`) | `memory_save` (write a whole note; empty deletes it), `memory_search` (keyword search, BM25) |
+| User | `ask_user` (the agent asks you a question and waits for your answer) |
+| Web | `web_search`, `web_extract` |
+
+`ask_user` and `delete_file` need you at the terminal; with no terminal (piped input, `eval.py`)
+they answer "no user available" instead of waiting. Sub-agents get only `calculator` and the file
+tools without `delete_file`. There is no date tool: today's date is added to the end of the system
+prompt on every model call (`DATE_MIDDLEWARE` in `prompts.py`).
 Each tool lives in its own private module (`tool_bag/_calculator.py`, ...) with its helpers; always
 import through the single route `tool_bag/tools.py`: `from tool_bag.tools import TOOLS, calculator`.
 The file tools only touch the `workspace/` folder. To add a tool, create `tool_bag/_my_tool.py` with an
 `@tool` function and a docstring (the model reads it), then import it in `tool_bag/tools.py` and
 add it to `TOOLS` and `__all__`.
+
+### Web tools
+`web_search` (SearXNG) and `web_extract` (Crawl4AI) are thin wrappers around the `web/` package.
+They need a local SearXNG in Docker and Chromium for Crawl4AI: see [web/README.md](web/README.md).
+Every search and page read is saved under `web_store/` (git-ignored) for evals.
+Smoke test (do the tools work? no grading, no OpenAI key): `python smoke_web.py`.
 
 ## Memory
 The `memory/` package, following "clear tool output first, summarize last, keep facts in notes":
@@ -33,10 +52,10 @@ The `memory/` package, following "clear tool output first, summarize last, keep 
   `[result cleared ...]`; the call (e.g. the file name) stays, so it can read again. If the history is still
   over 120K tokens after that, older messages are summarized (model: `SUMMARY_MODEL`, else `ROUTER_MODEL`,
   else `OPENAI_MODEL`). The numbers are at the top of `memory/short_term/__init__.py`.
-- **Long-term** (`memory/long_term` + the `memory` tool): Markdown notes in `memories/` (git-ignored),
+- **Long-term** (`memory/long_term` + `memory_save` / `memory_search`): Markdown notes in `memories/` (git-ignored),
   kept across sessions. The agent saves lasting facts (who you are, preferences, things you ask it to
   remember); the list of notes goes into the system prompt when a session starts. You can read and edit
-  the files yourself. Sub-agents don't get the `memory` tool.
+  the files yourself. Sub-agents don't get the memory tools.
 
 ## Router and sub-agents
 Every question goes through the gate in `router.py` before any agent runs:
@@ -51,6 +70,15 @@ Helpers (`tool_bag/_subagent.py`) see only their task text and have the basic to
 `run_subagent`, so they can't spawn more helpers. If the router call fails, the question goes to the
 plain agent as `MEDIUM`. Set `ROUTER_MODEL` in `.env` to rate with a cheaper model than `OPENAI_MODEL`.
 Check a rating without running an agent: `python router.py "your question"`.
+
+## Guardrails
+`guardrail.py` checks every message in `Router.answer()`, with plain rules (no model call):
+- **Input:** blocks empty or too-long messages and obvious prompt injection ("ignore previous
+  instructions", "reveal your system prompt"); redacts secrets (API keys, passwords) before any model sees them.
+- **Output:** replaces an empty answer or one that repeats the system prompt's rules; redacts secrets
+  (including the values of your own `*_KEY` / `*_TOKEN` env vars); cuts very long answers.
+
+You'll see `[guardrail: ...]` in the chat when one acts. Try it: `python guardrail.py "your text"`.
 
 ## Evaluation
 ```bash

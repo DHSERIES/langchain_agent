@@ -19,7 +19,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from memory.short_term import short_term_middleware
 from tool_middleware.middleware import MIDDLEWARE
-from prompts import build_system_prompt
+from prompts import DATE_MIDDLEWARE, build_system_prompt
 from tool_bag.tools import TOOLS
 
 load_dotenv(override=True)  # .env wins over an old key left in the terminal
@@ -46,6 +46,7 @@ def build_agent(model=None, tools=None, checkpointer=None):
         tools=tools,
         system_prompt=build_system_prompt(tools),
         middleware=[
+            DATE_MIDDLEWARE,  # adds today's date to the end of the system prompt
             *MIDDLEWARE,  # turns unexpected tool exceptions into located error messages
             *short_term_middleware(summary_model),  # clears old tool results; summarizes as a last resort
         ],
@@ -70,7 +71,8 @@ def answer(agent, question: str, thread_id: str) -> str:
                 elif node == "tools":
                     text = str(msg.content)
                     # errors are printed in full so the "[layer=... | raised at ...]" part is visible
-                    print(f"  <- {msg.name}: {text if text.startswith('Error') else text[:200]}")
+                    full = text.startswith("Error") or msg.name == "update_plan"  # plans shown whole
+                    print(f"  <- {msg.name}: {text if full else text[:200]}")
                 elif node == "model":
                     final = msg.text
     return final

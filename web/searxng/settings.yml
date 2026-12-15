@@ -1,0 +1,13 @@
+# SearXNG settings for the agent's web_search tool. Mounted into the container (see web/README.md).
+use_default_settings: true
+
+server:
+  # secret_key comes from the SEARXNG_SECRET env var given to the container (kept out of git)
+  limiter: false          # the agent is the only client; the limiter would block its requests
+  image_proxy: false
+
+search:
+  safe_search: 1
+  formats:                # json is OFF by default; web/search.py needs it
+    - html
+    - json

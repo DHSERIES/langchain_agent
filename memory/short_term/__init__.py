@@ -8,7 +8,8 @@ Two middlewares keep what the MODEL sees small, cheapest first:
    KEEP_TOOL_RESULTS is replaced with PLACEHOLDER. The tool call itself (its name and args, e.g. the
    file name) stays, so the model can call the tool again if it needs the data: nothing is lost
    for good. Only the copy sent to the model is edited; the stored history keeps the full results.
-   `memory` results are never cleared, so the agent doesn't lose notes it just read.
+   `memory_search` and `update_plan` results are never cleared, so the agent doesn't lose notes it
+   just read or its plan.
 
 2. Summarization (SummarizationMiddleware), the last resort
    If the history is STILL over SUMMARY_TRIGGER tokens after clearing, older messages are replaced
@@ -28,7 +29,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 
 CLEAR_TRIGGER = 30_000     # tokens of history before old tool results are cleared
 KEEP_TOOL_RESULTS = 4      # most recent tool results always kept in full
-NEVER_CLEAR = ("memory",)  # tools whose results are never cleared
+NEVER_CLEAR = ("memory_search", "update_plan")  # tools whose results are never cleared
 PLACEHOLDER = "[result cleared to save space: call the tool again if you need it]"
 
 SUMMARY_TRIGGER = 120_000  # tokens (after clearing) before older messages are summarized

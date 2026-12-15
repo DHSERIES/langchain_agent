@@ -1,7 +1,9 @@
 """Router: the gate every question passes through BEFORE an agent runs.
 
-    question -> Router.classify() -> EASY / MEDIUM -> plain agent          (TOOLS)
+    question -> guardrail.check_input() -> blocked? return its message (no model call)
+             -> Router.classify() -> EASY / MEDIUM -> plain agent          (TOOLS)
                                   -> HARD          -> main agent + helpers (TOOLS + run_subagent)
+             -> answer -> guardrail.check_output() -> user
 
 1. A small model call rates the question, using the router's own prompt (ROUTER_PROMPT below).
    It only rates; it never answers the user.
@@ -11,6 +13,8 @@
      (prompts.py). It splits the task and runs one helper agent per part (tool_bag/_subagent.py).
 3. All agents share one checkpointer, so the conversation history is the same whichever
    agent answers a turn.
+
+4. The final answer goes through guardrail.check_output() before it is returned.
 
 If the rating call fails or gives an answer it can't read, the router falls back to MEDIUM
 (the plain agent), so a broken router never blocks the user.
@@ -26,6 +30,7 @@ from dotenv import load_dotenv
 from langgraph.checkpoint.memory import InMemorySaver
 
 import agent as agent_mod
+import guardrail
 from tool_bag.tools import TOOLS, run_subagent
 
 load_dotenv(override=True)
@@ -116,10 +121,21 @@ class Router:
         return self._agents[key]
 
     def answer(self, question: str, thread_id: str) -> tuple[Route, str]:
-        """The gate: rate the question, then run the matching agent. Returns (route, answer)."""
-        route = self.classify(question)
+        """The gate: input guardrail, rate the question, run the matching agent, output guardrail.
+        Returns (route, answer). A blocked question returns Route("BLOCKED", reason) and the
+        guardrail's message; no model is called."""
+        checked = guardrail.check_input(question)
+        if checked.notes:
+            print(f"  [guardrail: {checked.reason}]")
+        if not checked.ok:
+            return Route("BLOCKED", checked.reason), checked.text
+        route = self.classify(checked.text)
         print(f"  [router: {route.level} - {route.reason}]")
-        return route, agent_mod.answer(self.agent_for(route.level), question, thread_id)
+        raw = agent_mod.answer(self.agent_for(route.level), checked.text, thread_id)
+        out = guardrail.check_output(raw)
+        if out.notes:
+            print(f"  [guardrail: {out.reason}]")
+        return route, out.text
 
 
 if __name__ == "__main__":
